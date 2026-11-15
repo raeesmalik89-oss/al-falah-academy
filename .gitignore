@@ -1,1 +1,11 @@
 .vercel
+
+# secrets / credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pk
+*.pfx
+*accessKeys*.csv
