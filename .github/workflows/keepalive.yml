@@ -1,32 +1,45 @@
 # Keeps the Supabase project from auto-pausing on the free plan.
-# The free tier pauses a project after ~7 days with no activity, which
-# takes the login/dashboards offline. This pings the REST API on a
-# schedule so the database stays active.
+#
+# The free tier pauses a project after ~7 days with no real database activity,
+# which takes the login/dashboards offline. This calls the public.ping() RPC,
+# which performs a genuine UPDATE (a real write) every run -- unlike a plain
+# anon REST read, which returns 200 but an empty RLS-filtered result that
+# Supabase does NOT count as activity.
+#
+# One-time setup: run supabase-keepalive.sql in the Supabase SQL Editor so the
+# ping() function exists. The repo secrets SUPABASE_URL and SUPABASE_ANON_KEY
+# must also be set (Settings -> Secrets and variables -> Actions).
 name: Supabase keep-alive
 
 on:
   schedule:
-    # Every 3 days at 06:17 UTC (odd minute avoids cron congestion).
-    - cron: "17 6 */3 * *"
+    # Every 2 days at 06:17 UTC. Tighter than the 7-day pause window so a
+    # couple of GitHub's occasional skipped/delayed cron runs can't cause a pause.
+    - cron: "17 6 */2 * *"
   workflow_dispatch: {}
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase REST API
+      - name: Call Supabase ping() RPC (real write)
         run: |
-          code=$(curl -sS -o /dev/null -w "%{http_code}" \
-            "${SUPABASE_URL}/rest/v1/announcements?select=id&limit=1" \
+          body=$(curl -sS -X POST \
+            -o /tmp/resp -w "%{http_code}" \
+            "${SUPABASE_URL}/rest/v1/rpc/ping" \
             -H "apikey: ${SUPABASE_ANON_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}")
-          echo "Supabase responded with HTTP $code"
-          # Any HTTP response (even 200 with an empty body under RLS) means
-          # the database was reached, which is what keeps it from pausing.
-          if [ -z "$code" ] || [ "$code" = "000" ]; then
-            echo "No response from Supabase" >&2
-            exit 1
-          fi
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{}')
+          echo "Supabase responded with HTTP $body"
+          echo "Response: $(cat /tmp/resp)"
+          # The ping() function returns a timestamp on success. Anything other
+          # than a 2xx means the heartbeat did not register -- fail loudly so
+          # the run shows red instead of silently letting the project pause.
+          case "$body" in
+            2*) echo "Heartbeat recorded." ;;
+            *)  echo "Keep-alive failed (HTTP $body)." >&2; exit 1 ;;
+          esac
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
